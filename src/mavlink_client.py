@@ -57,12 +57,42 @@ class MavlinkClient:
         master = self._require_master()
         master.arducopter_arm()
         started = time.time()
+        last_heartbeat_time: Optional[float] = None
+        last_status_text: Optional[str] = None
         while time.time() - started < timeout_s:
-            if self.is_armed(timeout_s=1.0):
+            heartbeat = master.recv_match(
+                type="HEARTBEAT",
+                blocking=True,
+                timeout=1.0,
+            )
+            if heartbeat is None:
+                print("[mavlink] Waiting for heartbeat while arming")
+            else:
+                last_heartbeat_time = time.time()
+                if heartbeat.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED:
+                    print("[mavlink] Vehicle armed")
+                    return
+
+            status = master.recv_match(type="STATUSTEXT", blocking=False)
+            if status is not None and getattr(status, "text", None):
+                status_text = str(status.text).strip()
+                if status_text and status_text != last_status_text:
+                    print(f"[mavlink] STATUSTEXT: {status_text}")
+                    last_status_text = status_text
+
+            if last_heartbeat_time is not None:
+                age_s = time.time() - last_heartbeat_time
+                if age_s > 2.0:
+                    print(f"[mavlink] Heartbeat stale for {age_s:.1f}s")
+
+            if self.is_armed(timeout_s=0.1):
                 print("[mavlink] Vehicle armed")
                 return
             time.sleep(0.2)
-        raise TimeoutError("Timed out while arming")
+        detail = "no heartbeat received" if last_heartbeat_time is None else "armed flag not set"
+        if last_status_text:
+            detail += f"; last STATUSTEXT: {last_status_text}"
+        raise TimeoutError(f"Timed out while arming ({detail})")
 
     def get_relative_altitude_m(self, timeout_s: float = 1.0) -> Optional[float]:
         """Read relative altitude from GLOBAL_POSITION_INT, meters."""
